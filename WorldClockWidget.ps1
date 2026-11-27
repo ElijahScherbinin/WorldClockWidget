@@ -1,7 +1,6 @@
 ﻿# Виджет мировых часов для Windows 11
-# v6.1: список городов настраивается через контекстное меню,
-#       разделители строк — на Border (исправлен падавший Rectangle),
-#       настройки (города, прозрачность, позиция) хранятся в clock_settings.json
+# v6.3: «Переместить город» в контекстном меню — порядок строк
+#       меняется на лету и сохраняется в clock_settings.json
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
@@ -71,7 +70,8 @@ $script:Zones = [System.Collections.ArrayList]@()
 $script:OpacityLevel = 0.85
 $script:SavedLeft = $null
 $script:SavedTop = $null
-$script:lbl = @{}
+$script:lbl = @{}      # время
+$script:lblDate = @{}  # дата
 $script:window = $null
 
 try {
@@ -166,42 +166,62 @@ try {
     $script:window = [Windows.Markup.XamlReader]::Load($reader)
     $panel = $script:window.FindName('ZonesPanel')
 
-    # Построение списка городов: строки время + название, разделители на Border
+    # Построение списка городов: время | дата | название, разделители на Border
     function Build-Zones {
         $panel.Children.Clear()
         $script:lbl = @{}
+        $script:lblDate = @{}
         for ($i = 0; $i -lt $script:Zones.Count; $i++) {
             $z = $script:Zones[$i]
 
             $grid = New-Object System.Windows.Controls.Grid
             $grid.Background = [System.Windows.Media.Brushes]::Transparent
 
+            # Колонка 1: время (растягивается)
             $col1 = New-Object System.Windows.Controls.ColumnDefinition
             $col1.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
+            # Колонка 2: дата
             $col2 = New-Object System.Windows.Controls.ColumnDefinition
             $col2.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Auto)
+            # Колонка 3: название города
+            $col3 = New-Object System.Windows.Controls.ColumnDefinition
+            $col3.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Auto)
             [void]$grid.ColumnDefinitions.Add($col1)
             [void]$grid.ColumnDefinitions.Add($col2)
+            [void]$grid.ColumnDefinitions.Add($col3)
 
+            # Время
             $t = New-Object System.Windows.Controls.TextBlock
             $t.FontSize = 20
             $t.FontWeight = 'SemiBold'
             $t.Foreground = [System.Windows.Media.Brushes]::White
             $t.VerticalAlignment = 'Center'
-            $t.Margin = '14,4,0,4'
+            $t.Margin = '14,4,8,4'
             [void]$grid.Children.Add($t)
             [System.Windows.Controls.Grid]::SetColumn($t, 0)
             $script:lbl[$i] = $t
 
+            # Дата
+            $d = New-Object System.Windows.Controls.TextBlock
+            $d.FontSize = 13
+            $d.Foreground = New-Object System.Windows.Media.SolidColorBrush(
+                [System.Windows.Media.ColorConverter]::ConvertFromString('#9A9AB2'))
+            $d.VerticalAlignment = 'Center'
+            $d.Margin = '0,4,8,4'
+            [void]$grid.Children.Add($d)
+            [System.Windows.Controls.Grid]::SetColumn($d, 1)
+            $script:lblDate[$i] = $d
+
+            # Название города
             $c = New-Object System.Windows.Controls.TextBlock
             $c.FontSize = 14
             $c.Foreground = New-Object System.Windows.Media.SolidColorBrush(
-                [System.Windows.Media.ColorConverter]::ConvertFromString('#9A9AB2'))
+                [System.Windows.Media.ColorConverter]::ConvertFromString('#C9C9DE'))
             $c.VerticalAlignment = 'Center'
             $c.Margin = '0,4,14,4'
             $c.Text = $z.Name
             [void]$grid.Children.Add($c)
-            [System.Windows.Controls.Grid]::SetColumn($c, 1)
+            [System.Windows.Controls.Grid]::SetColumn($c, 2)
 
             [void]$panel.Children.Add($grid)
 
@@ -232,11 +252,26 @@ try {
             try {
                 $t   = Get-ZoneTime $script:Zones[$i]
                 $dow = $script:DaysRu[[string]$t.DayOfWeek]
-                $script:lbl[$i].Text = ('{0:HH:mm:ss}  {1} {0:dd.MM}' -f $t, $dow)
+                $script:lbl[$i].Text = '{0:HH:mm}' -f $t
+                $script:lblDate[$i].Text = '{1} {0:dd.MM}' -f $t, $dow
             } catch {
-                if ($script:lbl[$i]) { $script:lbl[$i].Text = '--:--:--' }
+                if ($script:lbl[$i])     { $script:lbl[$i].Text = '--:--' }
+                if ($script:lblDate[$i]) { $script:lblDate[$i].Text = '--.--' }
             }
         }
+    }
+
+    # Перестановка двух строк местами
+    function Move-Zone {
+        param([int]$Index, [int]$Offset)
+        $newIndex = $Index + $Offset
+        if ($newIndex -lt 0 -or $newIndex -ge $script:Zones.Count) { return }
+        $tmp = $script:Zones[$Index]
+        $script:Zones[$Index] = $script:Zones[$newIndex]
+        $script:Zones[$newIndex] = $tmp
+        Build-Zones
+        Build-Menu
+        Save-Config
     }
 
     # ---------- Контекстное меню ----------
@@ -248,7 +283,7 @@ try {
         $miAdd = New-Object System.Windows.Controls.MenuItem
         $miAdd.Header = 'Добавить город…'
         $miAdd.Add_Click({
-            $newZone = Show-AddDialog
+            $newZone = Show-ZoneDialog
             if ($newZone) {
                 [void]$script:Zones.Add($newZone)
                 Build-Zones
@@ -257,6 +292,51 @@ try {
             }
         })
         [void]$menu.Items.Add($miAdd)
+
+        $miEdit = New-Object System.Windows.Controls.MenuItem
+        $miEdit.Header = 'Изменить город'
+        for ($i = 0; $i -lt $script:Zones.Count; $i++) {
+            $mi = New-Object System.Windows.Controls.MenuItem
+            $mi.Header = $script:Zones[$i].Name
+            $mi.Tag = $i
+            $mi.Add_Click({
+                $idx = [int]$this.Tag
+                $newZone = Show-ZoneDialog -Zone $script:Zones[$idx]
+                if ($newZone) {
+                    $script:Zones[$idx] = $newZone
+                    Build-Zones
+                    Build-Menu
+                    Save-Config
+                }
+            })
+            [void]$miEdit.Items.Add($mi)
+        }
+        [void]$menu.Items.Add($miEdit)
+
+        # Перемещение городов вверх/вниз
+        $miMove = New-Object System.Windows.Controls.MenuItem
+        $miMove.Header = 'Переместить город'
+        for ($i = 0; $i -lt $script:Zones.Count; $i++) {
+            $miCity = New-Object System.Windows.Controls.MenuItem
+            $miCity.Header = $script:Zones[$i].Name
+
+            $miUp = New-Object System.Windows.Controls.MenuItem
+            $miUp.Header = '▲ Вверх'
+            $miUp.Tag = $i
+            if ($i -eq 0) { $miUp.IsEnabled = $false }
+            $miUp.Add_Click({ Move-Zone ([int]$this.Tag) -1 })
+            [void]$miCity.Items.Add($miUp)
+
+            $miDown = New-Object System.Windows.Controls.MenuItem
+            $miDown.Header = '▼ Вниз'
+            $miDown.Tag = $i
+            if ($i -eq $script:Zones.Count - 1) { $miDown.IsEnabled = $false }
+            $miDown.Add_Click({ Move-Zone ([int]$this.Tag) 1 })
+            [void]$miCity.Items.Add($miDown)
+
+            [void]$miMove.Items.Add($miCity)
+        }
+        [void]$menu.Items.Add($miMove)
 
         $miDel = New-Object System.Windows.Controls.MenuItem
         $miDel.Header = 'Удалить город'
@@ -286,11 +366,13 @@ try {
         [void]$menu.Items.Add($miClose)
     }
 
-    # ---------- Диалог добавления города ----------
+    # ---------- Диалог добавления / изменения города ----------
 
-    function Show-AddDialog {
+    function Show-ZoneDialog {
+        param($Zone)  # если передан существующий город — режим редактирования
+
         $dlg = New-Object System.Windows.Window
-        $dlg.Title = 'Добавить город'
+        if ($Zone) { $dlg.Title = 'Изменить город' } else { $dlg.Title = 'Добавить город' }
         $dlg.Width = 380
         $dlg.SizeToContent = 'Height'
         $dlg.WindowStartupLocation = 'CenterScreen'
@@ -309,6 +391,7 @@ try {
 
         $txt = New-Object System.Windows.Controls.TextBox
         $txt.Margin = '0,0,0,14'
+        if ($Zone) { $txt.Text = [string]$Zone.Name }
         [void]$stack.Children.Add($txt)
 
         $l2 = New-Object System.Windows.Controls.TextBlock
@@ -320,6 +403,11 @@ try {
         $cmb = New-Object System.Windows.Controls.ComboBox
         $cmb.Margin = '0,0,0,18'
         foreach ($tz in $script:TzCatalog) { [void]$cmb.Items.Add($tz.Name) }
+        if ($Zone) {
+            for ($j = 0; $j -lt $script:TzCatalog.Count; $j++) {
+                if ($script:TzCatalog[$j].Id -eq $Zone.Id) { $cmb.SelectedIndex = $j; break }
+            }
+        }
         [void]$stack.Children.Add($cmb)
 
         $row = New-Object System.Windows.Controls.StackPanel
@@ -327,7 +415,7 @@ try {
         $row.HorizontalAlignment = 'Right'
 
         $btnOk = New-Object System.Windows.Controls.Button
-        $btnOk.Content = 'Добавить'
+        $btnOk.Content = if ($Zone) { 'Сохранить' } else { 'Добавить' }
         $btnOk.Width = 100
         $btnOk.Margin = '0,0,10,0'
         $btnOk.IsDefault = $true
